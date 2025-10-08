@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>LANATROPGUEZ</title>
+<style>
+  html,body{height:100%;margin:0;background:#000;color:rgb(255, 255, 255);font-family:ui-monospace,monospace;overflow:hidden}
+  body { display:flex; align-items:center; justify-content:center; }
+  .info{color:#9aaea3;font-family:monospace; padding:12px; max-width:900px; text-align:center}
+  /* fallback modal style */
+  .fallback-overlay{position:fixed;inset:0;background:rgba(0,0,0,0.95);display:flex;align-items:center;justify-content:center;z-index:999999}
+  .fallback-box{width:560px;max-width:92%;height:340px;background:#000;border:1px solid rgba(255,255,255,0.04);padding:8px;box-sizing:border-box;font-family:monospace;color:#0f0;overflow:auto}
+  .line{margin:2px 0;white-space:pre-wrap;font-size:13px}
+</style>
+</head>
+<body>
+<div class="info">
+NE PAS QUITTER CETTE PAGE SOUS PEINE DE VOLE DE DONNEES 
+</div>
+
+<script>
+/* CONFIG — adapte si besoin */
+const LINES = [
+  'Lana Ramos',
+  'Iphone 15 256go, Vitry-sur-Seine',
+  'lan*******@gmail.com',
+  'Exctration de donnees reussie'
+];
+const LINE_INTERVAL_MS = 30;   // plus petit = plus rapide
+const DURATION_MS = 5000;      // durée totale (ms)
+const NOISE_GAIN = 0.10;       // volume bruit (0..1)
+const DRONE_GAIN = 0.03;       // volume drone
+
+/* helpers to populate a term area */
+function appendLineToElement(el, text){
+  const d = (typeof el.ownerDocument !== 'undefined') ? el.ownerDocument.createElement('div') : document.createElement('div');
+  d.className = 'line';
+  d.textContent = `[${new Date().toLocaleTimeString()}] ${text}`;
+  el.appendChild(d);
+  // auto scroll if possible
+  try{ el.scrollTop = el.scrollHeight; }catch(e){}
+}
+
+/* feed runner used for both popup and fallback modal */
+function runFeed(element, lines, intervalMs, durationMs){
+  let i = 0;
+  const id = setInterval(()=> {
+    appendLineToElement(element, lines[i % lines.length]);
+    i++;
+  }, intervalMs);
+  setTimeout(()=> {
+    clearInterval(id);
+    // small final note (not a blackout)
+    appendLineToElement(element, '--- FIN DE LA SIMULATION ---');
+  }, durationMs);
+}
+
+/* sound generation (may be blocked until user gesture) */
+let audioCtx = null;
+let audioNodes = null;
+
+function startSound(){
+  if(audioCtx) return;
+  try{
+    audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+
+    // noise buffer
+    const bufSize = 2 * audioCtx.sampleRate;
+    const noiseBuf = audioCtx.createBuffer(1, bufSize, audioCtx.sampleRate);
+    const out = noiseBuf.getChannelData(0);
+    for(let i=0;i<bufSize;i++) out[i] = (Math.random()*2 - 1) * 0.9;
+
+    const noiseSrc = audioCtx.createBufferSource();
+    noiseSrc.buffer = noiseBuf;
+    noiseSrc.loop = true;
+
+    const band = audioCtx.createBiquadFilter();
+    band.type = 'bandpass';
+    band.frequency.value = 900;
+    band.Q.value = 0.8;
+
+    const noiseGain = audioCtx.createGain();
+    noiseGain.gain.value = NOISE_GAIN;
+
+    const osc = audioCtx.createOscillator();
+    osc.type = 'sawtooth';
+    osc.frequency.value = 50 + Math.random()*8;
+    const oscGain = audioCtx.createGain();
+    oscGain.gain.value = DRONE_GAIN;
+
+    noiseSrc.connect(band);
+    band.connect(noiseGain);
+    noiseGain.connect(audioCtx.destination);
+
+    osc.connect(oscGain);
+    oscGain.connect(audioCtx.destination);
+
+    noiseSrc.start(0);
+    osc.start(0);
+
+    audioNodes = { noiseSrc, osc };
+  }catch(e){
+    console.warn('Audio start failed (blocked?):', e);
+    audioCtx = null; audioNodes = null;
+  }
+}
+
+function stopSound(){
+  try{
+    if(!audioCtx) return;
+    if(audioNodes && audioNodes.noiseSrc) try{ audioNodes.noiseSrc.stop(); }catch(e){}
+    if(audioNodes && audioNodes.osc) try{ audioNodes.osc.stop(); }catch(e){}
+    audioCtx.close();
+  }catch(e){}
+  audioCtx = null; audioNodes = null;
+}
+
+/* Try open popup on load — fallback to modal if blocked */
+window.addEventListener('load', ()=> {
+  // attempt to open popup; some browsers block popups on load
+  const left = Math.round((screen.width - 560)/2);
+  const top = Math.round((screen.height - 340)/2);
+  const popup = window.open('', '_blank', `width=560,height=340,left=${left},top=${top},toolbar=no,menubar=no,location=no,status=no`);
+
+  if(popup){
+    // write popup content
+    popup.document.open();
+    popup.document.write(`
+      <!doctype html><html><head><meta charset="utf-8"/><title>Simulation</title>
+      <style>html,body{height:100%;margin:0;background:#000;color:#0f0;font-family:monospace;overflow:hidden}#term{padding:10px;height:100%;overflow:auto;box-sizing:border-box}.line{margin:2px 0;font-size:13px}</style>
+      </head><body><div id="term"></div></body></html>`);
+    popup.document.close();
+
+    // Try to start audio in popup context — may be blocked
+    try{ popup.focus(); }catch(e){}
+    // Start sound in parent (best chance), feed in popup
+    startSound();
+    const term = popup.document.getElementById('term');
+    runFeed(term, LINES, LINE_INTERVAL_MS, DURATION_MS);
+
+    // close popup after duration (no blackout)
+    setTimeout(()=> {
+      try{ popup.close(); }catch(e){}
+      stopSound(); // stop audio in parent
+    }, DURATION_MS + 120);
+
+    return;
+  }
+
+  // popup blocked -> create in-page fallback modal
+  const overlay = document.createElement('div');
+  overlay.className = 'fallback-overlay';
+  const box = document.createElement('div');
+  box.className = 'fallback-box';
+  const term = document.createElement('div');
+  term.id = 'fallbackTerm';
+  box.appendChild(term);
+  overlay.appendChild(box);
+  document.body.appendChild(overlay);
+
+  // start audio and feed in modal
+  startSound();
+  runFeed(term, LINES, LINE_INTERVAL_MS, DURATION_MS);
+
+  setTimeout(()=> {
+    try{ document.body.removeChild(overlay); }catch(e){}
+    stopSound();
+  }, DURATION_MS + 120);
+});
+
+// If audio blocked, allow a single user click to enable it
+document.addEventListener('click', function once(){
+  if(!audioCtx) startSound();
+  document.removeEventListener('click', once);
+}, { once: true });
+</script>
+</body>
+</html>
